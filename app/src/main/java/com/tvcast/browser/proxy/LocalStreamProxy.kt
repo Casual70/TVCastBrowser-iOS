@@ -89,7 +89,8 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
     private val isRunning = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private val clientExecutor = Executors.newCachedThreadPool()
-    private val prefetchExecutor = Executors.newSingleThreadExecutor()
+    // 2 thread per il pre-fetcher così traccia video e traccia audio separata non si bloccano a vicenda
+    private val prefetchExecutor = Executors.newFixedThreadPool(2)
     private val warmupTimerExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
 
     private val sessions = ConcurrentHashMap<String, ProxySessionConfig>()
@@ -102,6 +103,8 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
 
     // Download attualmente in corso (deduplicazione tra richiesta TV e Pre-Fetcher)
     private val inFlightSegments = ConcurrentHashMap<String, CompletableFuture<CachedSegment?>>()
+    // URL già accodati nel pre-fetcher per evitare code duplicate
+    private val queuedPrefetchUrls = ConcurrentHashMap.newKeySet<String>()
 
     // Metadati e sequenza segmenti per ciascuna sub-playlist (es. traccia video e traccia audio)
     private val segmentMetaMap = ConcurrentHashMap<String, SegmentMeta>()
@@ -196,6 +199,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
             currentCacheBytes = 0L
         }
         inFlightSegments.clear()
+        queuedPrefetchUrls.clear()
         segmentMetaMap.clear()
         playlistSegmentsMap.clear()
         lastIndexByPlaylist.clear()
@@ -211,6 +215,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
      */
     fun notifyManualSeek() {
         prefetchEpoch.incrementAndGet()
+        queuedPrefetchUrls.clear()
         sequentialStartTimeMs.set(System.currentTimeMillis())
         updateStatsFlow()
     }
@@ -360,8 +365,10 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                     serveBufferedSegment(
                         method = method,
                         targetUrl = targetUrl,
+                        sessionId = sessionId ?: "default",
                         sessionConfig = sessionConfig,
                         rangeHeader = rangeHeader,
+                        proxyHostPort = hostHeader,
                         output = rawOutput
                     )
                     return
@@ -392,8 +399,10 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
     private fun serveBufferedSegment(
         method: String,
         targetUrl: String,
+        sessionId: String,
         sessionConfig: ProxySessionConfig?,
         rangeHeader: String?,
+        proxyHostPort: String,
         output: OutputStream
     ) {
         val alreadyInRam = synchronized(cacheLock) { segmentCache.containsKey(targetUrl) }
@@ -408,17 +417,18 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                 if (sequentialStartTimeMs.get() == 0L) {
                     sequentialStartTimeMs.set(System.currentTimeMillis())
                 }
-            } else if (abs(meta.index - prevIndex) > 4 && !alreadyInRam) {
+            } else if (abs(meta.index - prevIndex) > 6 && !alreadyInRam) {
                 // L'utente è saltato a un nuovo punto del video non ancora in buffer:
                 // riavvia il timer di 30 secondi e libera i vecchi segmenti precedenti al nuovo punto
                 Log.i(TAG, "Rilevato salto/seek manuale (segmento $prevIndex -> ${meta.index}): attendo 30s di stabilità")
                 sequentialStartTimeMs.set(System.currentTimeMillis())
                 prefetchEpoch.incrementAndGet()
-                evictSegmentsBefore(meta.playlistId, meta.index - 1)
-            } else {
-                // Riproduzione sequenziale normale: libera i segmenti già riprodotti (più vecchi di 2 posizioni)
-                // così tutti i 100 MB sono dedicati al video futuro!
+                queuedPrefetchUrls.clear()
                 evictSegmentsBefore(meta.playlistId, meta.index - 2)
+            } else if (meta.index > prevIndex) {
+                // Riproduzione sequenziale normale: mantieni 4 segmenti indietro per sicurezza di sync A/V
+                // e dedica il resto dei 100 MB al video futuro!
+                evictSegmentsBefore(meta.playlistId, meta.index - 4)
             }
         }
 
@@ -431,14 +441,25 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
             // Riproduzione stabile da >= 30s: pre-carica fino a READ_AHEAD_SEGMENTS (fino a 100 MB)!
             triggerReadAheadForSegment(targetUrl, sessionConfig, maxCount = READ_AHEAD_SEGMENTS)
         } else {
-            // Primi 30s (fase scelta punto video): pre-carica 2 segmenti successivi per fluidità immediata
-            triggerReadAheadForSegment(targetUrl, sessionConfig, maxCount = 2)
+            // Primi 30s (fase scelta punto video): pre-carica 3 segmenti successivi per fluidità immediata
+            triggerReadAheadForSegment(targetUrl, sessionConfig, maxCount = 3)
         }
         updateStatsFlow()
 
-        val segment = getOrFetchSegment(targetUrl, sessionConfig)
+        val segment = getOrFetchSegment(targetUrl, sessionConfig, isUrgentTvRequest = true)
         if (segment == null) {
-            writeError(output, 502, "Segment fetch failed after retries")
+            // Fallback trasparente allo streaming diretto upstream (es. file > 16MB o byte-range grande):
+            // evita di restituire HTTP 502 che farebbe saltare la scena al player Chromecast!
+            Log.w(TAG, "Buffer miss/fallback per segmento, passo a streaming diretto: $targetUrl")
+            proxyUpstreamRequest(
+                method = method,
+                targetUrl = targetUrl,
+                sessionId = sessionId,
+                sessionConfig = sessionConfig,
+                clientRangeHeader = rangeHeader,
+                proxyHostPort = proxyHostPort,
+                output = output
+            )
             return
         }
 
@@ -458,6 +479,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                     append("Content-Length: $sliceLen\r\n")
                     append("Content-Range: bytes $start-$end/$totalLen\r\n")
                     append("Accept-Ranges: bytes\r\n")
+                    append("Connection: close\r\n")
                     appendCorsHeaders()
                     append("\r\n")
                 }
@@ -473,6 +495,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                     append("Content-Length: $totalLen\r\n")
                     append("Accept-Ranges: bytes\r\n")
                     append("Cache-Control: public, max-age=3600\r\n")
+                    append("Connection: close\r\n")
                     appendCorsHeaders()
                     append("\r\n")
                 }
@@ -528,22 +551,32 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
         sessionConfig: ProxySessionConfig?
     ) {
         val epoch = prefetchEpoch.get()
-        prefetchExecutor.execute {
-            for (nextUrl in urls) {
-                if (prefetchEpoch.get() != epoch) break
-                val canSchedule = synchronized(cacheLock) {
-                    !segmentCache.containsKey(nextUrl) && currentCacheBytes < MAX_CACHE_BYTES
-                }
-                if (!canSchedule) continue
+        for (nextUrl in urls) {
+            val alreadyCachedOrQueued = synchronized(cacheLock) {
+                segmentCache.containsKey(nextUrl) || currentCacheBytes >= MAX_CACHE_BYTES
+            }
+            if (alreadyCachedOrQueued) continue
+            if (!queuedPrefetchUrls.add(nextUrl)) continue
 
-                activePrefetchCount.set(1)
-                updateStatsFlow()
+            prefetchExecutor.execute {
                 try {
-                    getOrFetchSegment(nextUrl, sessionConfig)
-                } catch (_: Throwable) {
-                } finally {
-                    activePrefetchCount.set(0)
+                    if (prefetchEpoch.get() != epoch) return@execute
+                    val canSchedule = synchronized(cacheLock) {
+                        !segmentCache.containsKey(nextUrl) && currentCacheBytes < MAX_CACHE_BYTES
+                    }
+                    if (!canSchedule) return@execute
+
+                    activePrefetchCount.incrementAndGet()
                     updateStatsFlow()
+                    try {
+                        getOrFetchSegment(nextUrl, sessionConfig, isUrgentTvRequest = false)
+                    } catch (_: Throwable) {
+                    } finally {
+                        activePrefetchCount.decrementAndGet()
+                        updateStatsFlow()
+                    }
+                } finally {
+                    queuedPrefetchUrls.remove(nextUrl)
                 }
             }
         }
@@ -551,18 +584,29 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
 
     private fun getOrFetchSegment(
         targetUrl: String,
-        sessionConfig: ProxySessionConfig?
+        sessionConfig: ProxySessionConfig?,
+        isUrgentTvRequest: Boolean = false
     ): CachedSegment? {
         synchronized(cacheLock) {
             segmentCache[targetUrl]?.let { return it }
         }
 
+        val waitTimeoutSec = if (isUrgentTvRequest) 12L else 20L
         val inFlightFuture = inFlightSegments[targetUrl]
         if (inFlightFuture != null) {
             try {
-                val res = inFlightFuture.get(25, TimeUnit.SECONDS)
+                val res = inFlightFuture.get(waitTimeoutSec, TimeUnit.SECONDS)
                 if (res != null) return res
             } catch (_: Throwable) {
+            }
+            // Se era una richiesta urgente della TV e il prefetch in corso è andato in timeout/fallito,
+            // eseguiamo subito un download diretto senza bloccarci sul vecchio future
+            if (isUrgentTvRequest) {
+                val direct = downloadSegmentWithRetry(targetUrl, sessionConfig, maxAttempts = 3)
+                if (direct != null) {
+                    putSegmentInCache(targetUrl, direct)
+                    return direct
+                }
             }
         }
 
@@ -600,7 +644,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
             }
         } else {
             return try {
-                val res = myFuture?.get(25, TimeUnit.SECONDS)
+                val res = myFuture?.get(waitTimeoutSec, TimeUnit.SECONDS)
                 if (res != null) {
                     res
                 } else {
@@ -611,7 +655,13 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                     retryDownloaded
                 }
             } catch (_: Throwable) {
-                null
+                if (isUrgentTvRequest) {
+                    val direct = downloadSegmentWithRetry(targetUrl, sessionConfig, maxAttempts = 2)
+                    if (direct != null) putSegmentInCache(targetUrl, direct)
+                    direct
+                } else {
+                    null
+                }
             }
         }
     }
@@ -636,15 +686,25 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                 if (code in 200..299) {
                     val contentType = connection.contentType ?: guessMimeType(targetUrl)
                     val expectedLength = connection.contentLengthLong
+                    // Se il singolo file supera i 16 MB (es. MP4 intero usato con Byte-Range),
+                    // non bufferizzarlo in RAM: lascia il fallback allo streaming diretto
+                    if (expectedLength > MAX_SINGLE_SEGMENT_BYTES) {
+                        return null
+                    }
                     val rawInput = BufferedInputStream(connection.inputStream, 64 * 1024)
                     val bos = ByteArrayOutputStream(
-                        if (expectedLength in 1..(16 * 1024 * 1024)) expectedLength.toInt() else 512 * 1024
+                        if (expectedLength in 1..MAX_SINGLE_SEGMENT_BYTES) expectedLength.toInt() else 512 * 1024
                     )
                     var readCompleted = false
+                    var totalRead = 0L
                     rawInput.use { input ->
                         val buf = ByteArray(32 * 1024)
                         var n = input.read(buf)
                         while (n != -1) {
+                            totalRead += n
+                            if (totalRead > MAX_SINGLE_SEGMENT_BYTES) {
+                                return null
+                            }
                             bos.write(buf, 0, n)
                             n = input.read(buf)
                         }
@@ -683,7 +743,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                 totalRetriesCount.incrementAndGet()
                 updateStatsFlow()
                 try {
-                    Thread.sleep(350L * attempt)
+                    Thread.sleep(300L * attempt)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -817,6 +877,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                     append("Content-Type: application/vnd.apple.mpegurl\r\n")
                     append("Content-Length: ${payloadBytes.size}\r\n")
                     append("Cache-Control: no-cache\r\n")
+                    append("Connection: close\r\n")
                     appendCorsHeaders()
                     append("\r\n")
                 }
@@ -840,6 +901,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                     append("Content-Range: $contentRange\r\n")
                 }
                 append("Accept-Ranges: $acceptRanges\r\n")
+                append("Connection: close\r\n")
                 appendCorsHeaders()
                 append("\r\n")
             }
@@ -911,6 +973,8 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                 connectTimeout = 12_000
                 readTimeout = 20_000
                 requestMethod = method
+                // Disabilita gzip trasparente così contentLengthLong coincide sempre con i byte reali
+                setRequestProperty("Accept-Encoding", "identity")
             }
 
             val capturedHeaders = sessionConfig?.headers ?: emptyMap()
@@ -1134,6 +1198,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
     private fun writeCorsPreflight(output: OutputStream) {
         val response = buildString {
             append("HTTP/1.1 204 No Content\r\n")
+            append("Connection: close\r\n")
             appendCorsHeaders()
             append("Content-Length: 0\r\n\r\n")
         }
@@ -1147,6 +1212,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
             append("HTTP/1.1 $code $message\r\n")
             append("Content-Type: text/plain; charset=utf-8\r\n")
             append("Content-Length: ${body.size}\r\n")
+            append("Connection: close\r\n")
             appendCorsHeaders()
             append("\r\n")
         }

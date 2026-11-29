@@ -87,13 +87,16 @@ class MediaSniffer {
     }
 
     /**
-     * Verifica se la richiesta appartiene a un dominio o script pubblicitario noto.
+     * Verifica se un URL appartiene a un dominio o percorso pubblicitario noto.
      */
-    fun shouldBlockRequest(request: WebResourceRequest): WebResourceResponse? {
-        if (!adBlockEnabled) return null
-        val uri = request.url ?: return null
-        val host = uri.host?.lowercase() ?: return null
-        val fullUrl = uri.toString().lowercase()
+    fun isAdUrl(urlString: String): Boolean {
+        if (!adBlockEnabled) return false
+        val fullUrl = urlString.lowercase()
+        val host = try {
+            android.net.Uri.parse(urlString).host?.lowercase()
+        } catch (_: Exception) {
+            null
+        } ?: return false
 
         val isAdDomain = blockedAdDomains.any { domain ->
             host == domain || host.endsWith(".$domain") || host.contains(domain)
@@ -101,16 +104,40 @@ class MediaSniffer {
         val isAdPath = blockedAdPathKeywords.any { keyword ->
             fullUrl.contains(keyword)
         }
+        return isAdDomain || isAdPath
+    }
 
-        if (isAdDomain || isAdPath) {
-            _blockedAdsCount.update { it + 1 }
-            return WebResourceResponse(
+    /**
+     * Verifica se la richiesta appartiene a un dominio o script pubblicitario noto.
+     * Per le navigazioni Main Frame restituisce HTTP 204 No Content in modo che il WebView
+     * annulli la navigazione restando sulla pagina legittima senza mai mostrare una pagina bianca.
+     */
+    fun shouldBlockRequest(request: WebResourceRequest): WebResourceResponse? {
+        if (!adBlockEnabled) return null
+        val uri = request.url ?: return null
+        if (!isAdUrl(uri.toString())) return null
+
+        _blockedAdsCount.update { it + 1 }
+        return if (request.isForMainFrame) {
+            createNoContentBlockResponse()
+        } else {
+            WebResourceResponse(
                 "text/plain",
                 "UTF-8",
                 ByteArrayInputStream(ByteArray(0))
             )
         }
-        return null
+    }
+
+    fun createNoContentBlockResponse(): WebResourceResponse {
+        return WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            204,
+            "No Content",
+            mapOf("Cache-Control" to "no-store"),
+            ByteArrayInputStream(ByteArray(0))
+        )
     }
 
     /**
@@ -293,7 +320,7 @@ class MediaSniffer {
                 if (window.__tvCastHookInstalled) return;
                 window.__tvCastHookInstalled = true;
 
-                // 1. Blocca window.open verso domini pubblicitari esterni
+                // 1. Blocca window.open e link target="_blank" verso domini esterni pubblicitari
                 try {
                     var origOpen = window.open;
                     window.open = function(url, target, features) {
@@ -306,6 +333,19 @@ class MediaSniffer {
                         } catch (e) {}
                         return null;
                     };
+                    document.addEventListener('click', function(e) {
+                        try {
+                            var el = e.target;
+                            while (el && el.tagName !== 'A') { el = el.parentElement; }
+                            if (el && el.href && el.target === '_blank') {
+                                var dest = new URL(el.href, window.location.href);
+                                if (dest.hostname !== window.location.hostname) {
+                                    e.preventDefault();
+                                    e.stopImmediatePropagation();
+                                }
+                            }
+                        } catch (err) {}
+                    }, true);
                 } catch (e) {}
 
                 function notifyBridge(url, hint) {

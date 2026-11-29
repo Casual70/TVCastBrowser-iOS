@@ -21,8 +21,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -108,12 +111,32 @@ fun BrowserCastScreen(
     var showGuideDialog by remember { mutableStateOf(!hasSeenOnboarding) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var allowNextUserNavigation by remember { mutableStateOf(false) }
+    var lastValidUrl by remember { mutableStateOf(initialUrl) }
+    var explicitNavigationDomain by remember { mutableStateOf<String?>(null) }
+    var explicitNavigationUntilMs by remember { mutableLongStateOf(0L) }
 
     val currentBaseDomain = remember(currentUrl) { BrowserPreferences.extractBaseDomain(currentUrl) }
     val lockedBaseDomain = remember(savedHomeUrl) { BrowserPreferences.extractBaseDomain(savedHomeUrl) }
     val isCurrentDomainLockedAsMain = remember(currentBaseDomain, lockedBaseDomain, domainLockEnabled) {
         domainLockEnabled && currentBaseDomain != null && currentBaseDomain == lockedBaseDomain && lockedBaseDomain != "google.com"
+    }
+
+    fun isNavigationAllowed(targetUrl: String): Boolean {
+        val trimmed = targetUrl.trim()
+        if (trimmed.isEmpty() || trimmed.equals("about:blank", ignoreCase = true)) return false
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return false
+        if (sniffer.isAdUrl(trimmed)) return false
+        if (browserPrefs.isUrlAllowedByDomainLock(trimmed)) return true
+
+        val now = System.currentTimeMillis()
+        val explicitDomain = explicitNavigationDomain
+        if (explicitDomain != null && now <= explicitNavigationUntilMs) {
+            val targetDomain = BrowserPreferences.extractBaseDomain(trimmed)
+            if (targetDomain != null && targetDomain == explicitDomain) {
+                return true
+            }
+        }
+        return false
     }
 
     BackHandler(enabled = webViewRef?.canGoBack() == true) {
@@ -154,7 +177,9 @@ fun BrowserCastScreen(
             trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
             else -> "https://www.google.com/search?q=${android.net.Uri.encode(trimmed)}"
         }
-        allowNextUserNavigation = true
+        explicitNavigationDomain = BrowserPreferences.extractBaseDomain(targetUrl)
+        explicitNavigationUntilMs = System.currentTimeMillis() + 5_000L
+        lastValidUrl = targetUrl
         currentUrl = targetUrl
         urlInput = targetUrl
         sniffer.clearDetectedMedia()
@@ -183,58 +208,120 @@ fun BrowserCastScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
+                        // RIGA 1: Barra URL a tutta larghezza per una lettura completa e comoda dell'indirizzo
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp),
+                            shape = RoundedCornerShape(21.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isCurrentDomainLockedAsMain) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = 12.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (isCurrentDomainLockedAsMain) Icons.Default.Lock else Icons.Default.Public,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (isCurrentDomainLockedAsMain) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (urlInput.isEmpty()) {
+                                        Text(
+                                            text = "Cerca o inserisci URL...",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = urlInput,
+                                        onValueChange = { urlInput = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                        keyboardActions = KeyboardActions(onGo = { navigateExplicitly(urlInput) })
+                                    )
+                                }
+                                if (urlInput.isNotEmpty() && urlInput != currentUrl) {
+                                    IconButton(
+                                        onClick = { urlInput = "" },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "Cancella",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = {
+                                            webViewRef?.reload()
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "Ricarica",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        // RIGA 2: Comandi rapidi (Indietro, Home/Dominio, Cronologia, Cast) + Stato & Versione
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(36.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
                                 onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() },
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Indietro",
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
-
-                            OutlinedTextField(
-                                value = urlInput,
-                                onValueChange = { urlInput = it },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 46.dp),
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium,
-                                placeholder = { Text("Cerca o inserisci URL...") },
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                keyboardActions = KeyboardActions(onGo = { navigateExplicitly(urlInput) }),
-                                trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (urlInput.isNotEmpty() && urlInput != currentUrl) {
-                                            IconButton(
-                                                onClick = { urlInput = "" },
-                                                modifier = Modifier.size(32.dp)
-                                            ) {
-                                                Icon(Icons.Default.Clear, contentDescription = "Cancella")
-                                            }
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                allowNextUserNavigation = true
-                                                webViewRef?.reload()
-                                            },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(Icons.Default.Refresh, contentDescription = "Ricarica")
-                                        }
-                                    }
-                                }
-                            )
 
                             // Pulsante Pagina Principale + Blocco Dominio (Domain Lock)
                             Box {
                                 IconButton(
                                     onClick = { showHomeMenu = true },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     BadgedBox(
                                         badge = {
@@ -254,6 +341,7 @@ fun BrowserCastScreen(
                                         Icon(
                                             imageVector = if (isCurrentDomainLockedAsMain) Icons.Default.Lock else Icons.Default.Home,
                                             contentDescription = "Pagina Principale e Blocco Dominio",
+                                            modifier = Modifier.size(20.dp),
                                             tint = if (isCurrentDomainLockedAsMain) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
@@ -382,11 +470,12 @@ fun BrowserCastScreen(
                             // Pulsante Cronologia Recenti (ultimi 20 siti)
                             IconButton(
                                 onClick = { showHistorySheet = true },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.History,
-                                    contentDescription = "Cronologia ultimi 20 siti"
+                                    contentDescription = "Cronologia ultimi 20 siti",
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
 
@@ -396,11 +485,12 @@ fun BrowserCastScreen(
                                     castManager.startDiscovery()
                                     showCastDevicesSheet = true
                                 },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
                                     imageVector = if (castState.isConnected) Icons.Default.CastConnected else Icons.Default.Cast,
                                     contentDescription = "Connetti Smart TV",
+                                    modifier = Modifier.size(20.dp),
                                     tint = if (castState.isConnected) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
@@ -408,28 +498,21 @@ fun BrowserCastScreen(
                                     }
                                 )
                             }
-                        }
 
-                        // Barra di stato compatta con stato Dominio Principale + Badge Versione App sempre visibile
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                            Spacer(modifier = Modifier.width(4.dp))
+
                             Box(modifier = Modifier.weight(1f)) {
                                 if (isCurrentDomainLockedAsMain) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
                                             imageVector = Icons.Default.VerifiedUser,
                                             contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
+                                            modifier = Modifier.size(13.dp),
                                             tint = MaterialTheme.colorScheme.primary
                                         )
-                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
                                         Text(
-                                            text = "Dominio bloccato: $lockedBaseDomain • $blockedAdsCount ad bloccati",
+                                            text = "$lockedBaseDomain • $blockedAdsCount ad",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
@@ -439,17 +522,17 @@ fun BrowserCastScreen(
                                 } else {
                                     TextButton(
                                         onClick = { setCurrentPageAsMain() },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                                         modifier = Modifier.height(26.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.PushPin,
                                             contentDescription = null,
-                                            modifier = Modifier.size(14.dp)
+                                            modifier = Modifier.size(13.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
                                         Text(
-                                            text = "Fissa ${currentBaseDomain ?: "pagina"} come principale",
+                                            text = "Fissa ${currentBaseDomain ?: "sito"}",
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -458,7 +541,7 @@ fun BrowserCastScreen(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
 
                             // Badge Versione App sempre ben visibile
                             Surface(
@@ -469,7 +552,7 @@ fun BrowserCastScreen(
                                     text = appVersionLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
                             }
                         }
@@ -561,18 +644,9 @@ fun BrowserCastScreen(
                                     return false
                                 }
 
-                                if (allowNextUserNavigation) {
-                                    allowNextUserNavigation = false
-                                    return false
-                                }
-
-                                if (!browserPrefs.isUrlAllowedByDomainLock(targetUrl)) {
+                                if (!isNavigationAllowed(targetUrl)) {
                                     sniffer.incrementBlockedPopup()
-                                    // Blocco silenzioso: conteggiato nel badge del lucchetto senza coprire i comandi del player
-                                    return true
-                                }
-
-                                if (sniffer.shouldBlockRequest(req) != null) {
+                                    // Blocco silenzioso prima che la pagina cambi: nessuna pagina bianca!
                                     return true
                                 }
 
@@ -580,10 +654,29 @@ fun BrowserCastScreen(
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                val startingUrl = url.orEmpty()
+                                if (startingUrl.isNotBlank() && !isNavigationAllowed(startingUrl)) {
+                                    // Rete di sicurezza: se un redirect JS/302 ha iniziato il cambio pagina,
+                                    // fermalo subito e resta sulla pagina legittima senza sporcare l'URL!
+                                    sniffer.incrementBlockedPopup()
+                                    view?.stopLoading()
+                                    isLoading = false
+                                    urlInput = lastValidUrl
+                                    if (view != null && lastValidUrl.isNotBlank() && view.url != lastValidUrl) {
+                                        if (view.canGoBack()) {
+                                            view.goBack()
+                                        } else {
+                                            view.loadUrl(lastValidUrl)
+                                        }
+                                    }
+                                    return
+                                }
+
                                 isLoading = true
-                                url?.let {
-                                    currentUrl = it
-                                    urlInput = it
+                                if (startingUrl.isNotBlank()) {
+                                    lastValidUrl = startingUrl
+                                    currentUrl = startingUrl
+                                    urlInput = startingUrl
                                 }
                                 view?.evaluateJavascript(MediaSniffer.DOCUMENT_START_SCANNER_JS, null)
                             }
@@ -591,6 +684,20 @@ fun BrowserCastScreen(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 isLoading = false
                                 val loadedUrl = url ?: view?.url ?: return
+                                if (!isNavigationAllowed(loadedUrl)) {
+                                    // Mai mostrare una pagina bianca o salvare un redirect bloccato in cronologia
+                                    urlInput = lastValidUrl
+                                    if (view != null && lastValidUrl.isNotBlank() && loadedUrl != lastValidUrl) {
+                                        if (view.canGoBack()) {
+                                            view.goBack()
+                                        } else {
+                                            view.loadUrl(lastValidUrl)
+                                        }
+                                    }
+                                    return
+                                }
+
+                                lastValidUrl = loadedUrl
                                 currentUrl = loadedUrl
                                 urlInput = loadedUrl
                                 currentTitle = view?.title.orEmpty()
@@ -608,8 +715,18 @@ fun BrowserCastScreen(
                             ): WebResourceResponse? {
                                 if (request == null) return null
 
-                                sniffer.shouldBlockRequest(request)?.let { blockedResponse ->
-                                    return blockedResponse
+                                if (request.isForMainFrame) {
+                                    val reqUrl = request.url?.toString().orEmpty()
+                                    if (reqUrl.isNotBlank() && !isNavigationAllowed(reqUrl)) {
+                                        sniffer.incrementBlockedPopup()
+                                        // HTTP 204 No Content su Main Frame: Chromium annulla la navigazione
+                                        // e mantiene intatta la pagina corrente senza andare su una pagina blank!
+                                        return sniffer.createNoContentBlockResponse()
+                                    }
+                                } else {
+                                    sniffer.shouldBlockRequest(request)?.let { blockedResponse ->
+                                        return blockedResponse
+                                    }
                                 }
 
                                 sniffer.inspectRequest(
@@ -652,9 +769,11 @@ fun BrowserCastScreen(
 
                                         if (popupUrl.startsWith("http") &&
                                             popupDomain != null &&
-                                            popupDomain == mainDomain
+                                            popupDomain == mainDomain &&
+                                            !sniffer.isAdUrl(popupUrl)
                                         ) {
-                                            allowNextUserNavigation = true
+                                            explicitNavigationDomain = popupDomain
+                                            explicitNavigationUntilMs = System.currentTimeMillis() + 5_000L
                                             parentWebView.loadUrl(popupUrl)
                                         } else {
                                             sniffer.incrementBlockedPopup()

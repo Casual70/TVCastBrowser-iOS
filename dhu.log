@@ -1,0 +1,15 @@
+[W]: No configuration specified - using default values.
+[E]: Could not load configuration from 'C:\Users\casua\.android\headunit.ini'.
+BoringSSL is the SSL implementation used in the receiver-lib.
+Starting link. Requested protocol version: 1.7
+[I]: Connecting over ADB to localhost:5277...
+[E]: failed.
+[E]: Remember to start the "Head Unit Server" and run:
+adb forward tcp:5277 tcp:5277
+[E]: Or to connect over USB transport, rerun with "-u" flag.
+[E]: Failed to start Google Automotive Link.
+Android Auto - Desktop Head Unit
+  Build: 2022-12-15-495540972
+  Version: 2.1-windows
+
+
