@@ -1,0 +1,135 @@
+name: Publish Personal F-Droid Repo (GitHub Pages)
+
+on:
+  push:
+    branches: [ "main" ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build-and-publish-fdroid:
+    name: Build & Deploy F-Droid Repo to GitHub Pages
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Build Signed FOSS Release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Install fdroidserver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fdroidserver apksigner
+
+      - name: Build F-Droid Repository Index
+        run: |
+          mkdir -p public/fdroid/repo public/fdroid/metadata/com.tvcast.browser/en-US/phoneScreenshots public/fdroid/metadata/com.tvcast.browser/it-IT/phoneScreenshots
+          cp app/build/outputs/apk/release/*.apk public/fdroid/repo/TVCastBrowser.apk
+
+          # Copy Fastlane metadata, icon & screenshots
+          cp fastlane/metadata/android/en-US/images/icon.png public/fdroid/repo/icon.png
+          cp fastlane/metadata/android/en-US/images/icon.png public/fdroid/metadata/com.tvcast.browser/en-US/icon.png
+          cp fastlane/metadata/android/it-IT/images/icon.png public/fdroid/metadata/com.tvcast.browser/it-IT/icon.png
+          cp fastlane/metadata/android/en-US/images/phoneScreenshots/*.png public/fdroid/metadata/com.tvcast.browser/en-US/phoneScreenshots/ || true
+          cp fastlane/metadata/android/it-IT/images/phoneScreenshots/*.png public/fdroid/metadata/com.tvcast.browser/it-IT/phoneScreenshots/ || true
+          cp fastlane/metadata/android/en-US/short_description.txt public/fdroid/metadata/com.tvcast.browser/en-US/short_description.txt
+          cp fastlane/metadata/android/en-US/full_description.txt public/fdroid/metadata/com.tvcast.browser/en-US/description.txt
+          cp fastlane/metadata/android/it-IT/short_description.txt public/fdroid/metadata/com.tvcast.browser/it-IT/short_description.txt
+          cp fastlane/metadata/android/it-IT/full_description.txt public/fdroid/metadata/com.tvcast.browser/it-IT/description.txt
+
+          cat << 'EOF' > public/fdroid/config.yml
+          repo_url: "https://casual70.github.io/TVCastBrowser-iOS/fdroid/repo"
+          repo_name: "TV Cast Browser Official F-Droid Repo"
+          repo_icon: "icon.png"
+          repo_description: "Official 100% FOSS F-Droid repository for TV Cast Browser — Smart TV & Chromecast Web Browser with Domain Lock, AdBlock, and 100 MB RAM Buffer."
+          keystore: "../../keystore/tvcast-release.jks"
+          repo_keyalias: "tvcast"
+          keystorepass: "tvcast2026"
+          keypass: "tvcast2026"
+          archive_older: 0
+          EOF
+
+          cat << 'EOF' > public/fdroid/metadata/com.tvcast.browser.yml
+          Categories:
+            - Video
+            - Internet
+          License: MIT
+          AuthorName: Casual70
+          SourceCode: https://github.com/Casual70/TVCastBrowser-iOS
+          IssueTracker: https://github.com/Casual70/TVCastBrowser-iOS/issues
+          Donate: https://paypal.me/FilippoProcacci
+          AutoName: TV Cast Browser
+          Summary: FOSS browser with Smart TV video casting, HLS proxy & Domain Lock.
+          EOF
+
+          cd public/fdroid
+          fdroid update --pretty
+
+      - name: Create Landing Page (index.html)
+        run: |
+          cat << 'EOF' > public/index.html
+          <!DOCTYPE html>
+          <html lang="it">
+          <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <title>TV Cast Browser — Official F-Droid Repository</title>
+            <style>
+              body { font-family: system-ui, -apple-system, sans-serif; background: #111318; color: #e2e2e9; margin: 0; padding: 32px 16px; display: flex; justify-content: center; }
+              .card { max-width: 600px; width: 100%; background: #1d2026; border-radius: 16px; padding: 28px; box-shadow: 0 8px 30px rgba(0,0,0,0.4); }
+              h1 { margin-top: 0; color: #adc6ff; font-size: 1.7rem; }
+              p { line-height: 1.55; color: #c4c6d0; }
+              .btn { display: inline-block; margin: 8px 8px 8px 0; padding: 12px 20px; border-radius: 10px; text-decoration: none; font-weight: 600; }
+              .primary { background: #4c8df6; color: #001c3a; }
+              .secondary { background: #2d3139; color: #e2e2e9; }
+              code { display: block; background: #111318; padding: 12px; border-radius: 8px; word-break: break-all; font-size: 0.85rem; color: #8ab4f8; margin: 10px 0; }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <h1>TV Cast Browser — F-Droid Repo</h1>
+              <p>Repository F-Droid ufficiale 100% Open Source (MIT) per <strong>TV Cast Browser</strong>: browser web con Chromecast/Smart TV FOSS, Blocco Dominio Anti-Redirect, AdBlock e Buffer RAM 100 MB.</p>
+              <a class="btn primary" href="fdroidrepos://casual70.github.io/TVCastBrowser-iOS/fdroid/repo?fingerprint=08108A7B44F49E099A4DB45AED50B694874B02F92E9DCA65156B4799F7D1AA22">Aggiungi a F-Droid (1 click)</a>
+              <a class="btn secondary" href="fdroid/repo/TVCastBrowser.apk">Scarica APK diretto</a>
+              <a class="btn secondary" href="https://github.com/Casual70/TVCastBrowser-iOS/releases">GitHub Releases (Android + iOS)</a>
+              <h3>Indirizzo Repository F-Droid</h3>
+              <code>https://casual70.github.io/TVCastBrowser-iOS/fdroid/repo</code>
+              <h3>Fingerprint SHA-256</h3>
+              <code>08108A7B44F49E099A4DB45AED50B694874B02F92E9DCA65156B4799F7D1AA22</code>
+            </div>
+          </body>
+          </html>
+          EOF
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
