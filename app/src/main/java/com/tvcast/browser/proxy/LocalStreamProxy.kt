@@ -446,11 +446,12 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
         }
         updateStatsFlow()
 
+        val reqStartMs = System.currentTimeMillis()
         val segment = getOrFetchSegment(targetUrl, sessionConfig, isUrgentTvRequest = true)
         if (segment == null) {
             // Fallback trasparente allo streaming diretto upstream (es. file > 16MB o byte-range grande):
             // evita di restituire HTTP 502 che farebbe saltare la scena al player Chromecast!
-            Log.w(TAG, "Buffer miss/fallback per segmento, passo a streaming diretto: $targetUrl")
+            Log.w(TAG, "TV_SEG [${meta?.playlistId}#${meta?.index}] FALLBACK_DIRECT url=${targetUrl.takeLast(60)}")
             proxyUpstreamRequest(
                 method = method,
                 targetUrl = targetUrl,
@@ -462,6 +463,27 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
             )
             return
         }
+
+        val fetchMs = System.currentTimeMillis() - reqStartMs
+        // Forza sempre il Content-Type reale per i segmenti HLS (ignora i Content-Type fasulli
+        // come "text/html" o "video/mp4" inviati da alcuni CDN/VixCloud come offuscamento anti-scraping:
+        // inviare "video/mp4" su un segmento MPEG-TS fa fallire il demuxer Chromecast causando buchi esatti!).
+        val effectiveContentType = if (meta != null) {
+            val cleanUrl = targetUrl.substringBefore("?").lowercase()
+            if (cleanUrl.endsWith(".m4s") || cleanUrl.endsWith(".cmfv") || cleanUrl.endsWith(".cmfa")) {
+                "video/iso.segment"
+            } else {
+                "video/mp2t"
+            }
+        } else {
+            segment.contentType
+        }
+
+        Log.i(
+            TAG,
+            "TV_SEG [${meta?.playlistId ?: "key"}#${meta?.index ?: -1}] ${if (alreadyInRam) "RAM_HIT" else "NET_MISS"} " +
+                "bytes=${segment.bytes.size} fetch=${fetchMs}ms ct=$effectiveContentType (raw=${segment.contentType}) range=${rangeHeader ?: "full"}"
+        )
 
         try {
             val totalLen = segment.bytes.size
@@ -475,7 +497,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
 
                 val headers = buildString {
                     append("HTTP/1.1 206 Partial Content\r\n")
-                    append("Content-Type: ${segment.contentType}\r\n")
+                    append("Content-Type: $effectiveContentType\r\n")
                     append("Content-Length: $sliceLen\r\n")
                     append("Content-Range: bytes $start-$end/$totalLen\r\n")
                     append("Accept-Ranges: bytes\r\n")
@@ -491,7 +513,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
             } else {
                 val headers = buildString {
                     append("HTTP/1.1 200 OK\r\n")
-                    append("Content-Type: ${segment.contentType}\r\n")
+                    append("Content-Type: $effectiveContentType\r\n")
                     append("Content-Length: $totalLen\r\n")
                     append("Accept-Ranges: bytes\r\n")
                     append("Cache-Control: public, max-age=3600\r\n")
@@ -505,8 +527,8 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                 }
                 output.flush()
             }
-        } catch (_: Throwable) {
-            // Il client TV ha chiuso lo stream
+        } catch (t: Throwable) {
+            Log.w(TAG, "TV_SEG write interrotto [${meta?.playlistId}#${meta?.index}]: ${t.message}")
         }
     }
 
@@ -1112,6 +1134,9 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
 
         if (discoveredSegments.isNotEmpty()) {
             playlistSegmentsMap[playlistId] = discoveredSegments.toList()
+            Log.i(TAG, "TV_M3U8 [$playlistId] MEDIA_PLAYLIST segments=${discoveredSegments.size} url=${baseUrl.takeLast(70)}")
+        } else {
+            Log.i(TAG, "TV_M3U8 [$playlistId] MASTER_PLAYLIST url=${baseUrl.takeLast(70)}")
         }
 
         return rewritten

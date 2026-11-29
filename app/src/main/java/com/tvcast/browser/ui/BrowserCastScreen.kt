@@ -846,6 +846,12 @@ fun BrowserCastScreen(
                 localProxyEndpoint = castState.localProxyEndpoint,
                 bufferStats = castState.bufferStats,
                 onToggleLocalProxy = { castManager.setUseLocalProxy(it) },
+                onClearBuffer = {
+                    castManager.clearProxyBuffer()
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Buffer RAM svuotato")
+                    }
+                },
                 onSelectMedia = { media ->
                     pausePhoneWebMedia()
                     castManager.castVideo(media)
@@ -1308,6 +1314,7 @@ private fun DetectedMediaSheetContent(
     localProxyEndpoint: String?,
     bufferStats: ProxyBufferStats,
     onToggleLocalProxy: (Boolean) -> Unit,
+    onClearBuffer: () -> Unit,
     onSelectMedia: (DetectedMedia) -> Unit,
     onClearAll: () -> Unit
 ) {
@@ -1441,6 +1448,18 @@ private fun DetectedMediaSheetContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (useLocalProxy && bufferStats.cachedSegmentsCount > 0) {
+                        TextButton(
+                            onClick = onClearBuffer,
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Text(
+                                text = "Svuota Buffer RAM",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
                 }
                 Switch(
                     checked = useLocalProxy,

@@ -205,6 +205,10 @@ class TvCastManager private constructor(
         _uiState.update { it.copy(useLocalProxy = enabled) }
     }
 
+    fun clearProxyBuffer() {
+        streamProxy.clearBufferCache()
+    }
+
     private fun refreshProxyEndpoint() {
         val ip = streamProxy.findLocalLanIpAddress()
         val endpoint = if (ip != null) "$ip:${streamProxy.boundPort}" else null
@@ -703,6 +707,14 @@ class TvCastManager private constructor(
             .put("streamType", "BUFFERED")
             .put("contentType", media.mimeType)
             .put("metadata", metadata)
+
+        // Esplicita il formato dei segmenti HLS per il Default Media Receiver (CC1AD845):
+        // evita errori di sincronizzazione A/V e "buchi" su stream con traccia audio separata (#EXT-X-MEDIA)
+        if (media.format == StreamFormat.HLS) {
+            val isFmp4 = media.url.lowercase().contains(".m4s") || media.url.lowercase().contains("fmp4")
+            mediaObj.put("hlsSegmentFormat", if (isFmp4) "fmp4" else "ts")
+            mediaObj.put("hlsVideoSegmentFormat", if (isFmp4) "fmp4" else "mpeg2_ts")
+        }
 
         val loadRequest = JSONObject()
             .put("type", "LOAD")
