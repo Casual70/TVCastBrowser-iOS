@@ -1,0 +1,5 @@
+- Risolti i "buchi" e le scene tagliate nello streaming HLS su Chromecast causati da estensioni (.m4s) e Content-Type fasulli dei CDN, con gestione rigorosa RFC 8216, Connection: close e metadati hlsSegmentFormat.
+- Aggiunto pulsante manuale "Svuota Buffer RAM" nella scheda dei flussi rilevati.
+- Risolte le falle di AdBlock / Blocco Dominio ed eliminate le pagine bianche sui redirect bloccati (HTTP 204 No Content).
+- Nuova barra URL a tutta larghezza per la lettura completa degli indirizzi.
+- Nuova barra di controllo Cast a 3 righe con pulsanti più grandi (-30s, Play/Pausa, +30s, +5m, Stop).

@@ -1,0 +1,5 @@
+- Fixed HLS playback skips/cuts on Chromecast caused by obfuscated CDN segment extensions (.m4s) and fake Content-Type headers, plus explicit HTTP Connection: close and hlsSegmentFormat metadata.
+- Added manual "Clear RAM Buffer" button in the Detected Media panel.
+- Fixed AdBlock & Domain Lock redirect bypasses and eliminated blank white pages using HTTP 204 No Content on blocked main-frame navigations.
+- Redesigned the top URL bar to full screen width for complete address readability.
+- Redesigned the bottom Cast Remote Control Bar into 3 spacious rows with larger playback buttons.

@@ -369,6 +369,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                         sessionConfig = sessionConfig,
                         rangeHeader = rangeHeader,
                         proxyHostPort = hostHeader,
+                        isFmp4Segment = pathPart.endsWith("seg.m4s"),
                         output = rawOutput
                     )
                     return
@@ -403,6 +404,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
         sessionConfig: ProxySessionConfig?,
         rangeHeader: String?,
         proxyHostPort: String,
+        isFmp4Segment: Boolean,
         output: OutputStream
     ) {
         val alreadyInRam = synchronized(cacheLock) { segmentCache.containsKey(targetUrl) }
@@ -465,16 +467,10 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
         }
 
         val fetchMs = System.currentTimeMillis() - reqStartMs
-        // Forza sempre il Content-Type reale per i segmenti HLS (ignora i Content-Type fasulli
-        // come "text/html" o "video/mp4" inviati da alcuni CDN/VixCloud come offuscamento anti-scraping:
-        // inviare "video/mp4" su un segmento MPEG-TS fa fallire il demuxer Chromecast causando buchi esatti!).
+        // Usa il formato reale della playlist HLS (fMP4 solo se la playlist contiene #EXT-X-MAP):
+        // ignora estensioni e Content-Type fasulli (.m4s / video/mp4 / text/html) usati da CDN anti-scraping!
         val effectiveContentType = if (meta != null) {
-            val cleanUrl = targetUrl.substringBefore("?").lowercase()
-            if (cleanUrl.endsWith(".m4s") || cleanUrl.endsWith(".cmfv") || cleanUrl.endsWith(".cmfa")) {
-                "video/iso.segment"
-            } else {
-                "video/mp2t"
-            }
+            if (isFmp4Segment) "video/iso.segment" else "video/mp2t"
         } else {
             segment.contentType
         }
@@ -1074,6 +1070,9 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
         var expectMediaSegment = false
         val discoveredSegments = mutableListOf<String>()
         val playlistId = Integer.toHexString(baseUrl.hashCode())
+        // Secondo RFC 8216 (HLS), una playlist è fMP4 SOLO se contiene #EXT-X-MAP.
+        // In caso contrario TUTTI i segmenti sono MPEG-TS (seg.ts), anche se il server li maschera come .m4s o .html!
+        val isFmp4Playlist = playlist.contains("#EXT-X-MAP", ignoreCase = true)
 
         val rewritten = playlist.lineSequence().joinToString("\n") { rawLine ->
             val line = rawLine.trim()
@@ -1098,7 +1097,8 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                                 sessionId = sessionId,
                                 absoluteTargetUrl = absoluteUri,
                                 forcePlaylistHint = isMediaPlaylistTag,
-                                forceSegmentHint = isInitMapTag
+                                forceSegmentHint = isInitMapTag,
+                                isFmp4Playlist = isFmp4Playlist
                             )
                             """URI="$proxiedUri""""
                         }
@@ -1123,7 +1123,8 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
                         sessionId = sessionId,
                         absoluteTargetUrl = absoluteUri,
                         forcePlaylistHint = expectSubPlaylist && !expectMediaSegment,
-                        forceSegmentHint = isSegment
+                        forceSegmentHint = isSegment,
+                        isFmp4Playlist = isFmp4Playlist
                     )
                     expectSubPlaylist = false
                     expectMediaSegment = false
@@ -1134,7 +1135,7 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
 
         if (discoveredSegments.isNotEmpty()) {
             playlistSegmentsMap[playlistId] = discoveredSegments.toList()
-            Log.i(TAG, "TV_M3U8 [$playlistId] MEDIA_PLAYLIST segments=${discoveredSegments.size} url=${baseUrl.takeLast(70)}")
+            Log.i(TAG, "TV_M3U8 [$playlistId] MEDIA_PLAYLIST segments=${discoveredSegments.size} fmp4=$isFmp4Playlist url=${baseUrl.takeLast(70)}")
         } else {
             Log.i(TAG, "TV_M3U8 [$playlistId] MASTER_PLAYLIST url=${baseUrl.takeLast(70)}")
         }
@@ -1152,13 +1153,14 @@ class LocalStreamProxy(private val preferredPort: Int = 8765) {
         sessionId: String,
         absoluteTargetUrl: String,
         forcePlaylistHint: Boolean = false,
-        forceSegmentHint: Boolean = false
+        forceSegmentHint: Boolean = false,
+        isFmp4Playlist: Boolean = false
     ): String {
         val cleanPath = absoluteTargetUrl.substringBefore("?").lowercase()
         val extHint = when {
-            forceSegmentHint -> if (cleanPath.endsWith(".m4s")) "seg.m4s" else "seg.ts"
+            forceSegmentHint -> if (isFmp4Playlist) "seg.m4s" else "seg.ts"
             forcePlaylistHint || cleanPath.endsWith(".m3u8") || cleanPath.contains("/playlist/") -> "sub.m3u8"
-            cleanPath.endsWith(".m4s") -> "seg.m4s"
+            isFmp4Playlist -> "seg.m4s"
             else -> "seg.ts"
         }
         return "http://$proxyHostPort/stream/$extHint?s=$sessionId&u=${encodeUrl(absoluteTargetUrl)}"

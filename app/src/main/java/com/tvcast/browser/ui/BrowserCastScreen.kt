@@ -1574,8 +1574,10 @@ private fun RemoteControlBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // RIGA 1: Dispositivo + Stato Buffer RAM + Titolo completo del video
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -1583,72 +1585,95 @@ private fun RemoteControlBar(
                 Icon(
                     imageVector = Icons.Default.Tv,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(20.dp)
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     val bufferLabel = when {
                         bufferStats.warmupRemainingSeconds > 0 ->
-                            " • Attesa punto video: buffer 100MB tra ${bufferStats.warmupRemainingSeconds}s"
+                            " • Buffer 100MB tra ${bufferStats.warmupRemainingSeconds}s"
                         bufferStats.cachedSegmentsCount > 0 ->
-                            " • Buffer RAM: ${bufferStats.cachedMegabytes} / ${bufferStats.maxMegabytes} (${bufferStats.cachedSegmentsCount} seg)"
+                            " • Buffer: ${bufferStats.cachedMegabytes}/${bufferStats.maxMegabytes} (${bufferStats.cachedSegmentsCount} seg)"
                         bufferStats.isBufferingUnlocked ->
                             " • Buffer 100MB attivo"
                         else -> ""
                     }
                     Text(
                         text = "$deviceName$bufferLabel",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = mediaTitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
 
-                // Pulsanti rapidi Seek -30s / Play-Pausa / +30s / +5m / Stop
-                TextButton(
+            // RIGA 2: Pulsanti di controllo più grandi e ben spaziati (-30s, Play/Pausa, +30s, +5m, Stop)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(
                     onClick = { onSeekRelative(-30.0) },
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                    modifier = Modifier.height(32.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(42.dp)
                 ) {
-                    Text("-30s", style = MaterialTheme.typography.labelSmall)
+                    Text("-30s", style = MaterialTheme.typography.labelLarge)
                 }
-                IconButton(onClick = onPlayPause, modifier = Modifier.size(36.dp)) {
+
+                FilledIconButton(
+                    onClick = onPlayPause,
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "Play/Pausa"
+                        contentDescription = "Play/Pausa",
+                        modifier = Modifier.size(28.dp)
                     )
                 }
-                TextButton(
+
+                FilledTonalButton(
                     onClick = { onSeekRelative(30.0) },
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                    modifier = Modifier.height(32.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(42.dp)
                 ) {
-                    Text("+30s", style = MaterialTheme.typography.labelSmall)
+                    Text("+30s", style = MaterialTheme.typography.labelLarge)
                 }
-                TextButton(
+
+                FilledTonalButton(
                     onClick = { onSeekRelative(300.0) },
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                    modifier = Modifier.height(32.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(42.dp)
                 ) {
-                    Text("+5m", style = MaterialTheme.typography.labelSmall)
+                    Text("+5m", style = MaterialTheme.typography.labelLarge)
                 }
-                IconButton(onClick = onStop, modifier = Modifier.size(36.dp)) {
+
+                FilledTonalIconButton(
+                    onClick = onStop,
+                    modifier = Modifier.size(44.dp),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                ) {
                     Icon(
                         imageVector = Icons.Default.Stop,
-                        contentDescription = "Stop"
+                        contentDescription = "Stop",
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
 
-            // Barra di avanzamento (Seek Slider) se la durata del video è nota
+            // RIGA 3: Barra di avanzamento (Seek Slider) con minutaggio leggibile
             if (durationSeconds > 1.0) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1656,7 +1681,7 @@ private fun RemoteControlBar(
                 ) {
                     Text(
                         text = formatTimeSeconds(effectivePos),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                     Slider(
@@ -1673,12 +1698,12 @@ private fun RemoteControlBar(
                         valueRange = 0f..durationSeconds.toFloat(),
                         modifier = Modifier
                             .weight(1f)
-                            .height(24.dp)
+                            .height(28.dp)
                             .padding(horizontal = 8.dp)
                     )
                     Text(
                         text = formatTimeSeconds(durationSeconds),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
